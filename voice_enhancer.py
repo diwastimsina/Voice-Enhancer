@@ -5,14 +5,16 @@ Runs entirely on your machine. No cloud, no API keys.
 Pipeline:
 1. Load audio (any format via ffmpeg)
 2. Noise suppression (DeepFilterNet)
-3. High-pass filter at 100 Hz (remove rumble)
-4. Low-mid mud cut, boxy-range cut
-5. Static de-esser (cut harsh 7.5 kHz sibilance)
+3. Noise gate — silence residual room tone during pauses
+4. High-pass filter at 100 Hz (remove rumble)
+5. Low-mid mud cut, boxy-range cut
 6. Presence boost (2.8 kHz) + air shelf (12 kHz)
 7. Two-stage compression: transparent catch + glue
-8. Limiter at -1 dBFS
-9. Loudness normalization to -16 LUFS
-10. Encode to M4A or MP3 via ffmpeg
+8. Dynamic de-esser — split-band, envelope-follower driven
+9. Tape-style soft saturation — tanh harmonic warmth
+10. Limiter at -1 dBFS
+11. Loudness normalization to -16 LUFS
+12. Encode to M4A or MP3 via ffmpeg
 """
 
 import os
@@ -24,6 +26,7 @@ import traceback
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 from pathlib import Path
+import numpy as np
 
 
 # ── Palette ──────────────────────────────────────────────────────────────────
@@ -67,6 +70,57 @@ def _to_wav(input_path: str) -> tuple[str, bool]:
     return tmp.name, True
 
 
+def _dynamic_deesser(audio: np.ndarray, sr: int) -> np.ndarray:
+    """
+    Split-band dynamic de-esser.
+    Isolates the 5-10 kHz sibilance band, detects energy with a
+    smoothed envelope follower, and applies gain reduction only to
+    that band when it crosses the threshold — leaving everything else
+    completely untouched.
+    """
+    from scipy.signal import butter, sosfiltfilt
+
+    sos_lp = butter(4, 5000,          btype='low',  fs=sr, output='sos')
+    sos_hp = butter(4, 5000,          btype='high', fs=sr, output='sos')
+    sos_det = butter(2, [6000, 9000], btype='band', fs=sr, output='sos')
+
+    a_attack  = np.exp(-1.0 / (sr * 0.002))   # 2 ms attack
+    a_release = np.exp(-1.0 / (sr * 0.040))   # 40 ms release
+    threshold = 10 ** (-22.0 / 20.0)
+    ratio     = 4.0
+
+    result = np.empty_like(audio)
+    for ch in range(audio.shape[0]):
+        sig       = audio[ch].astype(np.float64)
+        low_band  = sosfiltfilt(sos_lp,  sig)
+        high_band = sosfiltfilt(sos_hp,  sig)
+        det_sig   = np.abs(sosfiltfilt(sos_det, sig))
+
+        # Envelope follower
+        env = np.zeros(len(det_sig))
+        for i in range(1, len(det_sig)):
+            c = a_attack if det_sig[i] > env[i - 1] else a_release
+            env[i] = c * env[i - 1] + (1.0 - c) * det_sig[i]
+
+        # Gain reduction on the high band only
+        db_above  = np.where(env > threshold,
+                             20.0 * np.log10(np.maximum(env / threshold, 1.0)), 0.0)
+        gain      = 10 ** (-(db_above * (1.0 - 1.0 / ratio)) / 20.0)
+        result[ch] = (low_band + high_band * gain).astype(np.float32)
+
+    return result
+
+
+def _soft_saturate(audio: np.ndarray, drive: float = 2.5, wet: float = 0.25) -> np.ndarray:
+    """
+    Tape-style soft saturation via tanh clipping.
+    Adds even-order harmonics for warmth without making things harsh.
+    drive controls how far into saturation; wet is the dry/wet mix.
+    """
+    saturated = np.tanh(drive * audio) / drive
+    return ((1.0 - wet) * audio + wet * saturated).astype(np.float32)
+
+
 def _encode(wav_path: str, output_path: str, fmt: str, quality: str):
     """Encode a WAV to MP3 or M4A (AAC) using ffmpeg."""
     bitrate = BITRATES[fmt][quality]
@@ -84,12 +138,11 @@ def _encode(wav_path: str, output_path: str, fmt: str, quality: str):
 def process_audio(input_path: str, output_path: str, fmt: str, quality: str,
                   progress_callback=None):
     """Run the full enhancement pipeline and encode to the requested format."""
-    import numpy as np
     import soundfile as sf
     from df.enhance import enhance, init_df, load_audio
     from pedalboard import (
         Pedalboard, HighpassFilter, Compressor, Limiter,
-        PeakFilter, HighShelfFilter, LowShelfFilter, Gain
+        NoiseGate, PeakFilter, HighShelfFilter, LowShelfFilter, Gain
     )
     import pyloudnorm as pyln
 
@@ -116,8 +169,11 @@ def process_audio(input_path: str, output_path: str, fmt: str, quality: str,
         enhanced_np = enhanced_np.reshape(1, -1)
     sr = df_state.sr()
 
-    update("Voice processing chain...", 58)
+    update("EQ and compression...", 50)
     board = Pedalboard([
+        # Kill residual noise and room tone during pauses
+        NoiseGate(threshold_db=-40.0, ratio=10.0, attack_ms=10.0, release_ms=200.0),
+
         # Remove rumble and handling noise
         HighpassFilter(cutoff_frequency_hz=100),
 
@@ -126,9 +182,6 @@ def process_audio(input_path: str, output_path: str, fmt: str, quality: str,
 
         # Cut boxy resonance
         PeakFilter(cutoff_frequency_hz=400, gain_db=-2.0, q=1.2),
-
-        # Static de-esser: soften harsh sibilance without a sidechain
-        PeakFilter(cutoff_frequency_hz=7500, gain_db=-2.5, q=2.0),
 
         # Presence boost: voice intelligibility and cut-through
         PeakFilter(cutoff_frequency_hz=2800, gain_db=3.0, q=0.7),
@@ -144,14 +197,21 @@ def process_audio(input_path: str, output_path: str, fmt: str, quality: str,
 
         # Stage 2: glue compression to even out dynamics
         Compressor(threshold_db=-14.0, ratio=4.0, attack_ms=8.0, release_ms=150.0),
-
-        # Brick-wall limiter
-        Limiter(threshold_db=-1.0, release_ms=80.0),
     ])
 
     processed = board(enhanced_np.astype(np.float32), sr)
 
-    update("Normalizing loudness...", 80)
+    update("Dynamic de-essing...", 65)
+    processed = _dynamic_deesser(processed, sr)
+
+    update("Harmonic saturation...", 73)
+    processed = _soft_saturate(processed)
+
+    # Final limiter after the numpy passes so any saturation peaks are caught
+    limiter = Pedalboard([Limiter(threshold_db=-1.0, release_ms=80.0)])
+    processed = limiter(processed.astype(np.float32), sr)
+
+    update("Normalizing loudness...", 82)
 
     if processed.ndim == 2 and processed.shape[0] == 1:
         loudness_input = processed[0]
@@ -171,7 +231,7 @@ def process_audio(input_path: str, output_path: str, fmt: str, quality: str,
     if peak > ceiling:
         final = final * (ceiling / peak)
 
-    update(f"Encoding to {fmt}...", 93)
+    update(f"Encoding to {fmt}...", 94)
 
     tmp_wav = tempfile.NamedTemporaryFile(suffix='.wav', delete=False)
     tmp_wav.close()
