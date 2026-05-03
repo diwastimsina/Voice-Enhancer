@@ -1,0 +1,21 @@
+# Voice Enhancer dependencies
+# Tested on Python 3.10 / 3.11 (Intel Mac)
+
+# PyTorch (CPU) - required by DeepFilterNet
+torch>=2.0.0
+torchaudio>=2.0.0
+
+# Audio I/O and processing
+soundfile>=0.12.1
+numpy>=1.24.0,<2.0.0
+
+# Noise suppression model
+deepfilternet>=0.5.6
+
+# Pro audio effects (EQ, compression, limiting)
+pedalboard>=0.9.0
+
+# Loudness measurement (LUFS)
+pyloudnorm>=0.1.1
+
+# Tkinter is part of Python standard library, no install needed

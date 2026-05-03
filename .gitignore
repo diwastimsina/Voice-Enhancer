@@ -1,0 +1,43 @@
+# Python virtual environment
+venv/
+env/
+.venv/
+ENV/
+
+# Python cache
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+*.egg
+*.egg-info/
+.pytest_cache/
+
+# DeepFilterNet model cache (downloaded at first run)
+.cache/
+models/
+
+# Audio test files (in case anyone drops samples in the repo folder)
+*.wav
+*.mp3
+*.m4a
+*.flac
+*.ogg
+*.aiff
+
+# IDE / editor
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.DS_Store
+
+# OS
+Thumbs.db
+
+# Build artifacts
+build/
+dist/
+*.egg-info/
