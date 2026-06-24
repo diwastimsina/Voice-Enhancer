@@ -92,7 +92,7 @@ def _demucs_isolate(input_path: str, progress_callback=None) -> str:
     import torchaudio
 
     if progress_callback:
-        progress_callback("Loading Demucs model...", 8)
+        progress_callback("Loading Demucs model... (first run downloads ~80 MB)", 8)
 
     model = get_model("htdemucs")
     model.eval()
@@ -115,7 +115,7 @@ def _demucs_isolate(input_path: str, progress_callback=None) -> str:
     waveform = waveform.unsqueeze(0)  # add batch dim
 
     if progress_callback:
-        progress_callback("Isolating vocals (Demucs)...", 18)
+        progress_callback("Isolating vocals (Demucs)... (~5-10 min on CPU)", 18)
 
     with torch.no_grad():
         sources = apply_model(model, waveform, device='cpu', progress=False)
@@ -535,7 +535,7 @@ class VoiceEnhancerApp:
         self.lufs_var    = tk.StringVar(value="-16 LUFS (YouTube/Podcast)")
 
         # Feature toggles
-        self.use_demucs  = tk.BooleanVar(value=True)
+        self.use_demucs  = tk.BooleanVar(value=False)
         self.use_whisper = tk.BooleanVar(value=True)
         self.whisper_var = tk.StringVar(value="base")
 
@@ -726,7 +726,7 @@ class VoiceEnhancerApp:
 
         self._toggle_row(ai, "Vocal Isolation (Demucs)",
                          self.use_demucs,
-                         subtitle="Strips background music before processing  ·  adds ~2 min")
+                         subtitle="Strips background music before processing  ·  ~5-10 min on CPU")
 
         whisper_row = tk.Frame(ai, bg=CARD)
         whisper_row.pack(fill=tk.X)
